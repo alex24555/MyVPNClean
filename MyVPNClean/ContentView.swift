@@ -1046,6 +1046,12 @@ VStack(spacing: 4) {
                 return text("VK TURN connection is working", "VK TURN соединение работает")
             }
 
+            if vkTunnel.status == .connected &&
+               vkTunnel.stats.activeConns > 0 &&
+               vkTunnel.stats.turnRTTms > 0 {
+                return text("Verifying Internet...", "Проверка интернета...")
+            }
+
             if vkTunnel.status == .connected {
                 return text("Waiting for network...", "Ожидание сети...")
             }
@@ -1080,26 +1086,26 @@ VStack(spacing: 4) {
         if isVKTurnEngine {
             guard vkTunnel.status == .connected else { return false }
 
-            if vkTunnel.stats.activeConns > 0 &&
-                vkTunnel.stats.turnRTTms > 0 {
-                return true
-            }
-
-            // Soft UI: during Wi-Fi/LTE handover the TURN channels may briefly
-            // drop to 0 while the tunnel is still reconnecting. If we still have
-            // a valid RTT, keep the UI from immediately jumping to yellow.
-            if vkTunnel.stats.turnRTTms > 0 &&
-                vkTunnel.stats.tunnelUptimeSec > 15 &&
-                vkTunnel.stats.reconnects > 0 {
-                return true
-            }
-
-            return false
+            // Green UI means real internet access has been confirmed
+            // through the active VPN path. TURN channels and TURN RTT only
+            // prove that the transport is alive; they do not prove that
+            // user traffic can already reach the internet.
+            return vkTunnel.internetRTTms > 0
         }
 
         return vpnManager.state == .connected &&
             (diagnostics.status == .success ||
              diagnostics.status == .slow)
+    }
+
+
+    private var isVerifyingInternet: Bool {
+        guard isVKTurnEngine else { return false }
+
+        return vkTunnel.status == .connected &&
+               !hasConfirmedInternet &&
+               vkTunnel.stats.activeConns > 0 &&
+               vkTunnel.stats.turnRTTms > 0
     }
 
     private var isConnectingUI: Bool {

@@ -218,7 +218,7 @@ class TunnelManager: ObservableObject {
         }
 
         do {
-            let manager = try await getOrCreateManager()
+            var manager = try await getOrCreateManager()
 
             // Build UAPI config string for WireGuard. Throws KeyError with a
             // user-readable message if any of the Base64 keys can't be decoded
@@ -226,6 +226,67 @@ class TunnelManager: ObservableObject {
             // "Private Key is not valid Base64…" instead of a cryptic
             // "hex string does not fit the slice" from wireguard-go.
             let wgConfig = try buildUAPIConfig(config: config)
+
+            // FIRST-INSTALL VPN PROFILE
+            //
+            // On a brand-new iPhone, save the Network Extension profile
+            // before VK/TURN bootstrap. This immediately triggers the iOS
+            // system permission dialog ("Add VPN Configurations") instead
+            // of leaving the user stuck at Preparing connection while no
+            // VPN profile exists in Settings.
+            if manager.protocolConfiguration == nil {
+                let initialProto = NETunnelProviderProtocol()
+                initialProto.providerBundleIdentifier = "alex.MyVPNClean.MyVPNVKTurnTunnel"
+                initialProto.serverAddress = config.peerAddress
+                initialProto.providerConfiguration = [
+                    "wg_config": wgConfig,
+                    "proxy_config": "{}",
+                    "tunnel_address": config.tunnelAddress,
+                    "dns_servers": config.dnsServers,
+                    "mtu": config.mtu
+                ]
+                initialProto.includeAllNetworks = true
+                initialProto.excludeLocalNetworks = true
+                if #available(iOS 16.4, *) {
+                    initialProto.excludeAPNs = false
+                    initialProto.excludeCellularServices = false
+                }
+
+                manager.protocolConfiguration = initialProto
+                manager.localizedDescription = "MyVPN Clean"
+                manager.isEnabled = true
+
+                SharedLogger.shared.log("[AppDebug] FIRST-INSTALL VPN PROFILE: requesting iOS permission")
+                try await manager.saveToPreferences()
+                try await manager.loadFromPreferences()
+                SharedLogger.shared.log("[AppDebug] FIRST-INSTALL VPN PROFILE: saved successfully")
+
+                // Reload the newly authorised profile from iOS preferences.
+                // The manager created before the permission dialog may retain
+                // a stale NETunnelProviderSession until the app is relaunched.
+                let refreshedManagers = try await NETunnelProviderManager.loadAllFromPreferences()
+                guard let refreshedManager = refreshedManagers.first else {
+                    throw NSError(
+                        domain: "TunnelManager",
+                        code: 1001,
+                        userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "VPN profile was saved but could not be reloaded"
+                        ]
+                    )
+                }
+
+                self.manager = refreshedManager
+                observeStatus(refreshedManager)
+                manager = refreshedManager
+                SharedLogger.shared.log("[AppDebug] FIRST-INSTALL VPN PROFILE: manager reloaded from system preferences")
+
+                // Persist and reload the refreshed system-backed manager before
+                // continuing with bootstrap and the final tunnel start.
+                try await manager.saveToPreferences()
+                try await manager.loadFromPreferences()
+                SharedLogger.shared.log("[AppDebug] FIRST-INSTALL VPN PROFILE: refreshed manager saved and reloaded")
+            }
 
             // Resolve VK API hostnames here, in the main-app process — the
             // extension can't do this reliably itself before
@@ -1155,7 +1216,6 @@ class TunnelManager: ObservableObject {
                         self.prevRx = newStats.rxBytes
                         self.prevTime = now
                         self.stats = newStats
-self.objectWillChange.send()
                         self.logStatsTelemetry(newStats)
                         self.checkStalledTunnelWatchdog(newStats)
                         self.refreshInternetRTT()

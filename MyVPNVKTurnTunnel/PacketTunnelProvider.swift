@@ -267,16 +267,23 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             }
 
             self.logMsg(String(format: "startup timing: T+%.3fs setTunnelNetworkSettings OK", Date().timeIntervalSince(startupStartedAt)))
-            completionHandler(nil)
-            self.logMsg(String(format: "startup timing: T+%.3fs completionHandler(nil) returned", Date().timeIntervalSince(startupStartedAt)))
 
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard let self = self else { return }
+                guard let self = self else {
+                    completionHandler(VPNError.providerDeallocated)
+                    return
+                }
 
-                let waitDeadline = Date().addingTimeInterval(2.0)
+                // On the first launch after the iOS VPN permission dialog,
+                // the utun descriptor can appear noticeably later than on
+                // ordinary reconnects. Do not report tunnel startup success
+                // until WireGuard has actually attached to that descriptor.
+                let waitDeadline = Date().addingTimeInterval(10.0)
 
+                var tunFd: Int32?
                 while Date() < waitDeadline {
-                    if self.findTunFileDescriptor() != nil {
+                    if let fd = self.findTunFileDescriptor() {
+                        tunFd = fd
                         break
                     }
                     Thread.sleep(forTimeInterval: 0.05)
@@ -285,10 +292,11 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.logMsg(String(format: "startup timing: T+%.3fs smart attach started", Date().timeIntervalSince(startupStartedAt)))
                 self.logMsg("findTunFileDescriptor: scanning fd 0...1024")
 
-                guard let tunFd = self.findTunFileDescriptor() else {
-                    self.logMsg("ERROR: could not find TUN fd after delayed attach")
+                guard let tunFd else {
+                    self.logMsg("ERROR: could not find TUN fd within 10 seconds")
                     wgTurnOff(handle)
                     self.tunnelHandle = -1
+                    completionHandler(VPNError.backendFailed(code: -1002))
                     return
                 }
 
@@ -311,10 +319,13 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                     self.logMsg("ERROR: wgAttachWireGuard returned \(rc)")
                     wgTurnOff(handle)
                     self.tunnelHandle = -1
+                    completionHandler(VPNError.backendFailed(code: rc))
                     return
                 }
 
                 self.logMsg("wgAttachWireGuard OK — tunnel attached")
+                completionHandler(nil)
+                self.logMsg(String(format: "startup timing: T+%.3fs completionHandler(nil) returned after successful attach", Date().timeIntervalSince(startupStartedAt)))
 
                 DispatchQueue.global(qos: .utility).async { [weak self] in
                     guard let self = self else { return }
